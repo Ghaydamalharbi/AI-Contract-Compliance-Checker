@@ -1,0 +1,45 @@
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python virtual environments
+.venv/
+venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# IDE files
+.vscode/
+.idea/
+
+# Test and coverage files
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local database files
+*.db
+*.sqlite3
+
+# Confidential documents
+uploads/
+
+# Local data and backups
+analysis_backup.json
+contract_test.json
+uploads_backup.txt
+*.bak
+*.backup
+
+# Generated reports
+reports/
+
+# Logs
+*.log
+
+# Operating system files
+.DS_Store
+Thumbs.db
