@@ -377,7 +377,10 @@ def render_contract_history(token: str) -> None:
 
 
 def clear_session() -> None:
-    for key in ("auth", "pending_upload", "uploaded_contract_id", "upload_form_revision", "contract_analysis", "pdf_report", "workspace_view"):
+    for key in (
+        "auth", "pending_upload", "uploaded_contract_id", "upload_form_revision",
+        "contract_analysis", "pdf_report", "workspace_view",
+    ):
         st.session_state.pop(key, None)
 
 
@@ -396,10 +399,16 @@ def render_workspace() -> None:
         st.text(f"Signed in as {auth['user']['username']}")
         view = st.session_state.get("workspace_view", "upload")
         upload, history, account = st.columns([1, 1, 0.7])
-        if upload.button("Analyze a contract", type="primary" if view == "upload" else "secondary", use_container_width=True):
+        if upload.button(
+            "Analyze a contract", type="primary" if view == "upload" else "secondary",
+            use_container_width=True,
+        ):
             st.session_state["workspace_view"] = "upload"
             st.rerun()
-        if history.button("Contract history", type="primary" if view == "history" else "secondary", use_container_width=True):
+        if history.button(
+            "Contract history", type="primary" if view == "history" else "secondary",
+            use_container_width=True,
+        ):
             st.session_state["workspace_view"] = "history"
             st.rerun()
         if account.button("Sign out", use_container_width=True):
