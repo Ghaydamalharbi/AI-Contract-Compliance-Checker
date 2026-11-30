@@ -320,7 +320,7 @@ def render_analysis_result(analysis: dict, token: str) -> None:
         )
 
 
-def get_contract_data(path: str, token: str) -> requests.Response | None:
+def get_authenticated_data(path: str, token: str) -> requests.Response | None:
     try:
         response = requests.get(
             f"{api_url}{path}",
@@ -335,15 +335,18 @@ def get_contract_data(path: str, token: str) -> requests.Response | None:
         clear_session()
         st.session_state["session_expired"] = True
         st.rerun()
+    if response.status_code == 403:
+        st.error("Your account does not have permission to view this information.")
+        return None
     if response.status_code != 200:
-        st.error("Could not load the requested contract information.")
+        st.error("Could not load the requested information.")
         return None
     return response
 
 
 def render_contract_history(token: str) -> None:
     st.subheader("Contract history")
-    response = get_contract_data("/contracts", token)
+    response = get_authenticated_data("/contracts", token)
     if response is None:
         return
     contracts = response.json().get("contracts", [])
@@ -357,7 +360,7 @@ def render_contract_history(token: str) -> None:
         matches,
         format_func=lambda key: f"{matches[key]['title']} (#{key})",
     )
-    response = get_contract_data(f"/contracts/{contract_id}/analyses", token)
+    response = get_authenticated_data(f"/contracts/{contract_id}/analyses", token)
     if response is None:
         return
     history = response.json()
@@ -376,10 +379,77 @@ def render_contract_history(token: str) -> None:
     )
 
 
+def get_admin_records(path: str, token: str, columns: tuple[str, ...]) -> list[dict] | None:
+    response = get_authenticated_data(path, token)
+    if response is None:
+        return None
+    try:
+        records = response.json()
+        if not isinstance(records, list):
+            raise ValueError("Expected a list of admin records.")
+        return [{column: record[column] for column in columns} for record in records]
+    except (KeyError, TypeError, ValueError):
+        st.error("The admin service returned an unexpected response.")
+        return None
+
+
+def render_admin_workspace(token: str) -> None:
+    sections_with_icons = (
+        ("Dashboard", ":material/dashboard:"),
+        ("Account management", ":material/manage_accounts:"),
+        ("Contract metadata", ":material/description:"),
+        ("Audit log", ":material/history:"),
+    )
+    view = st.session_state.get("admin_view", "Dashboard")
+    for column, (label, icon) in zip(st.columns(4), sections_with_icons):
+        if column.button(
+            label,
+            icon=icon,
+            type="primary" if view == label else "secondary",
+            use_container_width=True,
+            key=f"admin_nav_{label}",
+        ):
+            st.session_state["admin_view"] = label
+            st.rerun()
+
+    st.subheader(view)
+    users_endpoint = "/admin/users"
+    user_columns = ("id", "username", "email", "role")
+    contracts_endpoint = "/admin/contracts"
+    contract_columns = ("contract_id", "title", "status", "user_id", "uploaded_at")
+
+    if view == "Dashboard":
+        users = get_admin_records(users_endpoint, token, ("role",))
+        contracts = get_admin_records(contracts_endpoint, token, ("status",))
+        accounts_metric, admins_metric, contracts_metric = st.columns(3)
+        if users is not None:
+            accounts_metric.metric("Registered accounts", len(users))
+            admins_metric.metric("Administrators", sum(user["role"] == "admin" for user in users))
+        if contracts is not None:
+            contracts_metric.metric("Contracts", len(contracts))
+        return
+
+    sections = {
+        "Account management": (users_endpoint, user_columns, "No accounts found."),
+        "Contract metadata": (contracts_endpoint, contract_columns, "No contracts found."),
+        "Audit log": (
+            "/admin/audit-logs",
+            ("id", "user_id", "contract_id", "action", "timestamp"),
+            "No audit events found.",
+        ),
+    }
+    path, columns, empty_message = sections[view]
+    records = get_admin_records(path, token, columns)
+    if records:
+        st.dataframe(records, hide_index=True, use_container_width=True)
+    elif records is not None:
+        st.info(empty_message)
+
+
 def clear_session() -> None:
     for key in (
         "auth", "pending_upload", "uploaded_contract_id", "upload_form_revision",
-        "contract_analysis", "pdf_report", "workspace_view",
+        "contract_analysis", "pdf_report", "workspace_view", "admin_view",
     ):
         st.session_state.pop(key, None)
 
@@ -397,6 +467,13 @@ def render_workspace() -> None:
             unsafe_allow_html=True,
         )
         st.text(f"Signed in as {auth['user']['username']}")
+        if auth["user"].get("role") == "admin":
+            if st.button("Sign out"):
+                clear_session()
+                st.rerun()
+            render_admin_workspace(auth["token"])
+            return
+
         view = st.session_state.get("workspace_view", "upload")
         upload, history, account = st.columns([1, 1, 0.7])
         if upload.button(
@@ -422,42 +499,126 @@ def render_workspace() -> None:
             render_contract_analysis(auth["token"])
 
 
+def render_login(expected_role: str) -> None:
+    admin = expected_role == "admin"
+    st.title("Admin sign in" if admin else "Client sign in")
+    with st.form(f"login_{expected_role}", border=False, clear_on_submit=True):
+        email = st.text_input("Email address").strip()
+        password = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Sign in", type="primary", use_container_width=True)
+
+    if not submitted:
+        return
+    if not email or not password:
+        st.error("Please enter both your email address and password.")
+        return
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        st.error("Please enter a valid email address.")
+        return
+    try:
+        token, user = sign_in(email, password)
+    except PermissionError:
+        st.error("Invalid email or password.")
+        return
+    except requests.exceptions.RequestException:
+        st.error("Could not reach the sign-in service. Please try again.")
+        return
+    except (KeyError, TypeError, ValueError):
+        st.error("Sign-in is temporarily unavailable. Please try again.")
+        return
+
+    if user.get("role") != expected_role:
+        if admin:
+            st.error("This account does not have admin access. Use Client sign in.")
+        else:
+            st.error("Use Admin sign in for an administrator account.")
+        return
+
+    st.session_state["auth"] = {"token": token, "user": user}
+    st.rerun()
+
+
+def render_registration() -> None:
+    st.title("Create a client account")
+    with st.form("client_registration", border=False, clear_on_submit=True):
+        username = st.text_input("Username", max_chars=50).strip()
+        email = st.text_input("Email address").strip()
+        password = st.text_input("Password", type="password", max_chars=72)
+        confirmation = st.text_input("Confirm password", type="password", max_chars=72)
+        submitted = st.form_submit_button("Create account", type="primary", use_container_width=True)
+
+    if not submitted:
+        return
+    if not 3 <= len(username) <= 50:
+        st.error("Use a username between 3 and 50 characters.")
+        return
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        st.error("Please enter a valid email address.")
+        return
+    if len(password) < 8 or len(password.encode("utf-8")) > 72:
+        st.error("Use at least 8 characters and at most 72 bytes for your password.")
+        return
+    if password != confirmation:
+        st.error("The passwords do not match.")
+        return
+
+    try:
+        response = requests.post(
+            f"{api_url}/register",
+            json={"username": username, "email": email, "password": password},
+            timeout=(5, 15),
+            allow_redirects=False,
+        )
+    except requests.exceptions.RequestException:
+        st.error("Could not reach the registration service. Please try again.")
+        return
+
+    if response.status_code == 400:
+        st.error("This username or email address is already registered.")
+    elif response.status_code == 422:
+        st.error("Check your username, email address, and password and try again.")
+    elif response.status_code == 201:
+        st.session_state["registered"] = True
+        st.session_state["auth_page"] = "client"
+        st.rerun()
+    else:
+        st.error("Registration is temporarily unavailable. Please try again.")
+
+
 if "auth" in st.session_state:
     render_workspace()
 else:
-    form_column, artwork_column = st.columns([1, 1.08], gap="large")
+    form_column, artwork_column = st.columns([1.15, 1], gap="large")
     with form_column:
         st.markdown(
             '<div class="brand"><span class="brand-icon" aria-hidden="true">✓</span>'
             'AI Contract Compliance Checker</div>',
             unsafe_allow_html=True,
         )
+        page = st.session_state.get("auth_page", "client")
+        options = (
+            ("client", "Client sign in"),
+            ("admin", "Admin sign in"),
+            ("register", "Create account"),
+        )
+        for column, (target, label) in zip(st.columns(3), options):
+            if column.button(
+                label,
+                key=f"auth_nav_{target}",
+                type="primary" if page == target else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["auth_page"] = target
+                st.rerun()
 
         if st.session_state.pop("session_expired", False):
             st.warning("Your session expired. Please sign in again.")
-        with st.form("login_form", border=False, clear_on_submit=True):
-            st.title("Sign in")
-            email = st.text_input("Email address", placeholder="name@example.com")
-            password = st.text_input("Password", type="password")
-            submitted = st.form_submit_button("Sign in", type="primary", use_container_width=True)
-
-            if submitted:
-                if not email.strip() or not password:
-                    st.error("Please enter both your email address and password.")
-                elif not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email.strip()):
-                    st.error("Please enter a valid email address.")
-                else:
-                    try:
-                        token, user = sign_in(email.strip(), password)
-                    except PermissionError:
-                        st.error("Invalid email or password.")
-                    except requests.exceptions.RequestException:
-                        st.error("Could not reach the sign-in service. Please try again.")
-                    except (KeyError, TypeError, ValueError):
-                        st.error("Sign-in is temporarily unavailable. Please try again.")
-                    else:
-                        st.session_state["auth"] = {"token": token, "user": user}
-                        st.rerun()
+        if page == "register":
+            render_registration()
+        else:
+            if page == "client" and st.session_state.pop("registered", False):
+                st.success("Account created. Sign in with your email and password.")
+            render_login("admin" if page == "admin" else "user")
 
     with artwork_column:
         artwork = Path(__file__).with_name("assets") / "contract-art.png"
