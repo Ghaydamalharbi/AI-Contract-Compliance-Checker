@@ -313,7 +313,7 @@ def render_analysis_result(analysis: dict, token: str) -> None:
                 st.text(str(finding["evidence"]))
 
     if st.button("Prepare PDF report", key=f"prepare_pdf_{analysis_id}"):
-        response = get_contract_data(f"/reports/{analysis_id}/pdf", token)
+        response = get_authenticated_data(f"/reports/{analysis_id}/pdf", token)
         if response is not None:
             if response.content.startswith(b"%PDF-"):
                 st.session_state["pdf_report"] = (analysis_id, response.content)
