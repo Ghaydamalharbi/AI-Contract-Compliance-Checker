@@ -26,8 +26,17 @@ st.markdown(
     .brand-icon::after { content: ""; position: absolute; top: 0; right: 0;
                         width: .5rem; height: .5rem; border-left: 2px solid;
                         border-bottom: 2px solid; }
-    [data-testid="stForm"] { max-width: 28rem; margin: clamp(2rem, 15vh, 9rem) auto 0;
-                             padding: 0; }
+    .st-key-auth_layout { max-width: 72rem; margin: clamp(1rem, 5vh, 3rem) auto 0; }
+    .st-key-auth_card {
+        max-width: 30rem; margin-inline: auto; padding: clamp(1.15rem, 3vw, 2rem);
+        background: #fffaf2; border: 1px solid #ded6c9; border-radius: 1rem;
+    }
+    .st-key-auth_card [data-testid="stForm"] { margin: 0; padding: 0; }
+    .st-key-auth_card h1 {
+        font-family: Georgia, serif; font-weight: 500; color: #102d24;
+        font-size: clamp(2rem, 4vw, 3rem); line-height: 1.1;
+    }
+    .st-key-auth_switch button { color: #174936; text-decoration: underline; }
     .st-key-contract_workspace { width: 100%; max-width: 62rem; margin-inline: auto; }
     .workspace-banner {
         background: linear-gradient(110deg, #0c362a, #285342);
@@ -97,7 +106,7 @@ st.markdown(
         font-size: clamp(1.45rem, 3vw, 3rem); padding: .6rem 1rem 2rem; }
     @media (max-width: 767px) {
         .block-container { padding: 2.5rem 1.15rem 2rem; }
-        [data-testid="stForm"] { margin-top: 2rem; }
+        .st-key-auth_layout { margin-top: 0; }
         .contract-panel { margin: 1rem auto 0; max-width: 28rem; }
     }
     </style>
@@ -499,10 +508,9 @@ def render_workspace() -> None:
             render_contract_analysis(auth["token"])
 
 
-def render_login(expected_role: str) -> None:
-    admin = expected_role == "admin"
-    st.title("Admin sign in" if admin else "Client sign in")
-    with st.form(f"login_{expected_role}", border=False, clear_on_submit=True):
+def render_login() -> None:
+    st.title("Sign in")
+    with st.form("sign_in", border=False, clear_on_submit=True):
         email = st.text_input("Email address").strip()
         password = st.text_input("Password", type="password")
         submitted = st.form_submit_button("Sign in", type="primary", use_container_width=True)
@@ -527,11 +535,8 @@ def render_login(expected_role: str) -> None:
         st.error("Sign-in is temporarily unavailable. Please try again.")
         return
 
-    if user.get("role") != expected_role:
-        if admin:
-            st.error("This account does not have admin access. Use Client sign in.")
-        else:
-            st.error("Use Admin sign in for an administrator account.")
+    if user.get("role") not in ("user", "admin"):
+        st.error("Sign-in is temporarily unavailable. Please try again.")
         return
 
     st.session_state["auth"] = {"token": token, "user": user}
@@ -539,8 +544,8 @@ def render_login(expected_role: str) -> None:
 
 
 def render_registration() -> None:
-    st.title("Create a client account")
-    with st.form("client_registration", border=False, clear_on_submit=True):
+    st.title("Create an account")
+    with st.form("registration", border=False, clear_on_submit=True):
         username = st.text_input("Username", max_chars=50).strip()
         email = st.text_input("Email address").strip()
         password = st.text_input("Password", type="password", max_chars=72)
@@ -579,7 +584,7 @@ def render_registration() -> None:
         st.error("Check your username, email address, and password and try again.")
     elif response.status_code == 201:
         st.session_state["registered"] = True
-        st.session_state["auth_page"] = "client"
+        st.session_state["auth_page"] = "sign_in"
         st.rerun()
     else:
         st.error("Registration is temporarily unavailable. Please try again.")
@@ -588,44 +593,36 @@ def render_registration() -> None:
 if "auth" in st.session_state:
     render_workspace()
 else:
-    form_column, artwork_column = st.columns([1.15, 1], gap="large")
-    with form_column:
-        st.markdown(
-            '<div class="brand"><span class="brand-icon" aria-hidden="true">✓</span>'
-            'AI Contract Compliance Checker</div>',
-            unsafe_allow_html=True,
-        )
-        page = st.session_state.get("auth_page", "client")
-        options = (
-            ("client", "Client sign in"),
-            ("admin", "Admin sign in"),
-            ("register", "Create account"),
-        )
-        for column, (target, label) in zip(st.columns(3), options):
-            if column.button(
-                label,
-                key=f"auth_nav_{target}",
-                type="primary" if page == target else "secondary",
-                use_container_width=True,
-            ):
-                st.session_state["auth_page"] = target
-                st.rerun()
+    with st.container(key="auth_layout"):
+        form_column, artwork_column = st.columns([1, 1.08], gap="large", vertical_alignment="center")
+        with form_column, st.container(key="auth_card"):
+            st.markdown(
+                '<div class="brand"><span class="brand-icon" aria-hidden="true">✓</span>'
+                'AI Contract Compliance Checker</div>',
+                unsafe_allow_html=True,
+            )
+            if st.session_state.pop("session_expired", False):
+                st.warning("Your session expired. Please sign in again.")
+            registering = st.session_state.get("auth_page") == "register"
+            if registering:
+                render_registration()
+            else:
+                if st.session_state.pop("registered", False):
+                    st.success("Account created. Sign in with your email and password.")
+                render_login()
 
-        if st.session_state.pop("session_expired", False):
-            st.warning("Your session expired. Please sign in again.")
-        if page == "register":
-            render_registration()
-        else:
-            if page == "client" and st.session_state.pop("registered", False):
-                st.success("Account created. Sign in with your email and password.")
-            render_login("admin" if page == "admin" else "user")
+            with st.container(key="auth_switch"):
+                label = "Back to sign in" if registering else "Create an account"
+                if st.button(label, type="tertiary"):
+                    st.session_state["auth_page"] = "sign_in" if registering else "register"
+                    st.rerun()
 
-    with artwork_column:
-        artwork = Path(__file__).with_name("assets") / "contract-art.png"
-        image = b64encode(artwork.read_bytes()).decode("ascii")
-        st.markdown(
-            '<figure class="contract-panel"><div class="contract-artwork">'
-            f'<img src="data:image/png;base64,{image}" alt="Contract papers with a verification seal">'
-            '</div><figcaption>Review contracts with clarity.</figcaption></figure>',
-            unsafe_allow_html=True,
-        )
+        with artwork_column:
+            artwork = Path(__file__).with_name("assets") / "contract-art.png"
+            image = b64encode(artwork.read_bytes()).decode("ascii")
+            st.markdown(
+                '<figure class="contract-panel"><div class="contract-artwork">'
+                f'<img src="data:image/png;base64,{image}" alt="Contract papers with a verification seal">'
+                '</div><figcaption>Review contracts with clarity.</figcaption></figure>',
+                unsafe_allow_html=True,
+            )
